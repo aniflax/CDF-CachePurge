@@ -1,88 +1,216 @@
 # CDF-CachePurge
 
-> A tiny, dependency-free shell script to purge the Cloudflare edge cache for **any** Cloudflare-managed website.
+> Purge the Cloudflare edge cache for **any** Cloudflare-managed site from a tiny, dependency-free shell script.
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
+[![CI](https://github.com/aniflax/CDF-CachePurge/actions/workflows/ci.yml/badge.svg)](https://github.com/aniflax/CDF-CachePurge/actions/workflows/ci.yml)
+[![Shell: Bash](https://img.shields.io/badge/shell-bash-4EAA25?logo=gnubash&logoColor=white)](#requirements)
+[![Platform: macOS | Linux](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey)](#requirements)
 
 Built by [aniflax](https://github.com/aniflax). Licensed under the [MIT License](./LICENSE).
 
-Paste the script into any project, add two lines of config, and run it whenever the edge is serving stale content. Works on macOS and Linux (uses only `curl` and `grep`).
+Drop `purge-cache.sh` into any project, add two lines of config, and run it after a deploy whenever Cloudflare is serving stale content. It uses only standard tools already on macOS and Linux (`bash`, `curl`, `grep`, `sed`, `awk`) — no `jq`, no npm, no runtime installs.
 
-## Why you'd use it
-
-Cloudflare caches your site's pages at the "edge" (servers near your visitors) for speed. After you deploy new content, Cloudflare can keep serving the **old cached copy**. This script sends Cloudflare's "purge everything" command so visitors immediately see the latest version.
-
-Use it when:
-
-- A deploy "sticks" and visitors still see old content.
-- You changed HTML or `/public` assets (favicon, images, etc.) and want the change visible instantly.
-- You need SEO or content changes to be visible right away.
-
-## How it works
-
-1. Reads `CF_API_TOKEN` and (optionally) `CF_ZONE_ID` / `CF_ZONE` from a local `.deploy.env` file.
-2. If only the domain (`CF_ZONE`) is given, it automatically looks up the Cloudflare zone ID via the API — no manual lookup needed.
-3. Calls the Cloudflare API `purge_cache` endpoint with `purge_everything: true`.
-4. Prints Cloudflare's JSON response — you're done.
-
-## Setup
-
-### 1. Get an API token
-
-1. Go to [dash.cloudflare.com](https://dash.cloudflare.com) → profile icon → **My Profile** → **API Tokens**.
-2. Click **Create Custom Token** (the "Purge cache" template may not appear on all accounts).
-3. Set:
-   - **Permissions:** Zone → **Cache Purge** → **Purge**
-   - **Zone Resources:** Include → **Specific zone** → your domain (or "All zones")
-4. Create the token and **copy it immediately** (shown only once).
-
-### 2. Create `.deploy.env`
-
-Put the file **next to the script**. It is gitignored so your secrets are never committed.
+## Quick Start
 
 ```bash
-CF_API_TOKEN=your_token_here      # required — needs Cache Purge permission
-CF_ZONE_ID=your_zone_id_here      # option A — your zone ID (fast path)
-# CF_ZONE=yourdomain.com          # option B — OR just the domain; the script finds the zone ID automatically
-```
-
-> **Zone ID:** dash.cloudflare.com → your domain → **Overview** → right sidebar → **Zone ID**.
-
-### 3. Run it
-
-```bash
+printf 'CF_API_TOKEN=your_token\nCF_ZONE_ID=your_zone_id\n' > .deploy.env
 ./purge-cache.sh
 ```
 
-**Success** looks like:
+Default behavior is unchanged: with no flags, the script purges everything in the zone.
+
+Success prints Cloudflare's JSON response and exits `0`:
 
 ```json
 {"errors":[],"messages":[],"result":{"id":"...","ttl":0},"success":true}
 ```
 
+## Setup
+
+### 1. Create a least-privilege API token
+
+1. Open [dash.cloudflare.com](https://dash.cloudflare.com) → profile icon → **My Profile** → **API Tokens**.
+2. Click **Create Custom Token**.
+3. Set permissions to **Zone → Cache Purge → Purge** only.
+4. Set **Zone Resources** to **Include → Specific zone → your domain** (avoid "All zones" unless you need it).
+5. Create the token and copy it immediately — Cloudflare only shows it once.
+
+> **Least privilege:** `Zone → Cache Purge → Purge` is all you need when using `CF_ZONE_ID`.
+> If you use `CF_ZONE` instead (automatic zone lookup), the token also needs **Zone → Zone → Read** for the lookup call. Prefer `CF_ZONE_ID` to keep the token as narrow as possible.
+
+### 2. Configure `.deploy.env`
+
+Place `.deploy.env` **next to `purge-cache.sh`**. It is listed in `.gitignore`, so secrets are never committed.
+
+```bash
+CF_API_TOKEN=your_token_here      # required — Zone → Cache Purge → Purge
+CF_ZONE_ID=your_zone_id_here      # preferred — fast path, no lookup call
+# CF_ZONE=example.com             # alternative — script looks up the zone ID
+```
+
+Find your Zone ID in [dash.cloudflare.com](https://dash.cloudflare.com) → your domain → **Overview** → right sidebar → **Zone ID**.
+
+You can also export `CF_API_TOKEN`, `CF_ZONE_ID`, and `CF_ZONE` in the environment instead of using `.deploy.env` — useful for CI and containers. If `.deploy.env` exists, it is loaded first.
+
+## Usage
+
+```text
+./purge-cache.sh [options]
+```
+
+| Flag | Description |
+| --- | --- |
+| `--all` | Purge everything in the zone (default when no flags are given) |
+| `--url <url>` | Purge a specific URL; repeatable |
+| `--prefix <prefix>` | Purge URLs matching a cache prefix; repeatable |
+| `--tag <tag>` | Purge by cache tag; repeatable |
+| `--dry-run` | Print the exact endpoint and JSON payload without calling Cloudflare |
+| `-h`, `--help` | Show help and exit `0` |
+| `-v`, `--version` | Show version and exit `0` |
+
+Only **one purge type** may be used per run (`--all`, `--url`, `--prefix`, or `--tag`). `--all` cannot be combined with the others. Multiple values of the same type are allowed.
+
+### Examples
+
+```bash
+# Purge everything (same as the original no-flag behavior)
+./purge-cache.sh
+./purge-cache.sh --all
+
+# Preview the exact request without calling Cloudflare
+./purge-cache.sh --dry-run
+./purge-cache.sh --url https://example.com/ --dry-run
+
+# Selective purges
+./purge-cache.sh --url https://example.com/ --url https://example.com/about
+./purge-cache.sh --prefix https://example.com/assets/
+./purge-cache.sh --tag homepage
+```
+
+`--dry-run` validates config and prints the endpoint and payload. It never calls Cloudflare and never prints `CF_API_TOKEN`.
+
+### Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Success |
+| `1` | API, network, or runtime error |
+| `2` | Usage or configuration error (missing token/zone, bad flags) |
+
+## Integrations
+
+### GitHub Actions
+
+Add these secrets in your repository settings: `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ZONE_ID`.
+
+```yaml
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Deploy site
+        run: ./deploy.sh
+
+      - name: Purge Cloudflare cache
+        env:
+          CF_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_ZONE_ID: ${{ secrets.CLOUDFLARE_ZONE_ID }}
+        run: ./purge-cache.sh --all
+```
+
+For selective purges after HTML-only deploys, use `run: ./purge-cache.sh --url https://example.com/ --url https://example.com/about` in that last step.
+
+### Docker / self-hosted deploy hooks
+
+Copy the script into your image and export the two variables to the container:
+
+```dockerfile
+COPY purge-cache.sh /usr/local/bin/purge-cache.sh
+RUN chmod +x /usr/local/bin/purge-cache.sh
+```
+
+```yaml
+# docker-compose.yml
+services:
+  web:
+    environment:
+      CF_API_TOKEN: ${CF_API_TOKEN}
+      CF_ZONE_ID: ${CF_ZONE_ID}
+```
+
+Call it from your deploy hook or CI runner:
+
+```bash
+# Docker Compose deploy hook (env is already inside the container)
+docker compose exec -T web /usr/local/bin/purge-cache.sh --all
+
+# Self-hosted deploy hook (.deploy.env next to script, or export vars)
+/opt/scripts/purge-cache.sh --url https://example.com/
+```
+
 ## Configuration reference
 
-| Variable        | Required | Description                                                             |
-| --------------- | -------- | ----------------------------------------------------------------------- |
-| `CF_API_TOKEN`  | yes      | Cloudflare API token with **Cache Purge** permission                    |
-| `CF_ZONE_ID`    | no*      | Your zone ID. Set this for the fast path (no lookup call)               |
-| `CF_ZONE`       | no*      | Domain name (e.g. `example.com`). Used only if `CF_ZONE_ID` is unset    |
+| Variable | Required | Description |
+| --- | --- | --- |
+| `CF_API_TOKEN` | Yes | Cloudflare API token with **Zone → Cache Purge → Purge** |
+| `CF_ZONE_ID` | No* | Your zone ID — fast path, no lookup request |
+| `CF_ZONE` | No* | Domain name (for example `example.com`) used to look up the zone ID when `CF_ZONE_ID` is unset |
 
-\* Set **either** `CF_ZONE_ID` (fast) **or** `CF_ZONE` (auto-lookup). `CF_API_TOKEN` is always required.
+\* Set **either** `CF_ZONE_ID` or `CF_ZONE`. `CF_API_TOKEN` is always required.
+
+## How it works
+
+1. Loads `.deploy.env` next to the script (if present), then reads `CF_API_TOKEN` and zone config from the environment.
+2. Uses `CF_ZONE_ID` if set; otherwise looks up the zone ID for `CF_ZONE` via the Cloudflare API.
+3. Builds one JSON payload (`purge_everything`, `files`, `prefixes`, or `tags`) with safe string escaping.
+4. With `--dry-run`, prints the endpoint and payload and exits — no network call, no token output.
+5. Calls `POST /client/v4/zones/{zone_id}/purge_cache` and verifies both HTTP 2xx and `"success": true` in the JSON response.
+6. Prints the response on success, or a clear error with the HTTP status and response body on failure.
+
+## Requirements & testing
+
+- **Shell:** Bash 3.2+ (works with macOS's default Bash and Linux Bash)
+- **Tools:** `curl`, `grep`, `sed`, `awk` (all standard on macOS and Linux). No `jq` required.
+- **Tests:** mocked `curl`, no Cloudflare credentials or network access required.
+
+```bash
+bash -n purge-cache.sh tests/run-tests.sh
+shellcheck purge-cache.sh tests/run-tests.sh   # optional locally; required in CI
+bash tests/run-tests.sh
+```
+
+CI runs ShellCheck, `bash -n`, and the mock suite on both `ubuntu-latest` and `macos-latest`. See [CONTRIBUTING.md](./CONTRIBUTING.md).
 
 ## Troubleshooting
 
-| Error | Cause |
-| ----- | ----- |
-| `set CF_API_TOKEN in .deploy.env` | Token missing — add it to `.deploy.env` |
-| `set CF_ZONE (domain) or CF_ZONE_ID in .deploy.env` | Neither zone config is set |
-| Authentication error / HTTP 403 | Token is wrong, inactive, or missing the Cache Purge permission |
-| Zone not found / HTTP 404 | Zone ID is wrong, or the token isn't scoped to that domain |
+| Message / error | Cause and fix |
+| --- | --- |
+| `CF_API_TOKEN is required` | Token missing — add it to `.deploy.env` or export it |
+| `CF_ZONE_ID or CF_ZONE is required` | Neither zone setting is configured — set `CF_ZONE_ID` (preferred) or `CF_ZONE` |
+| `Cloudflare API cache purge failed (HTTP 403)` | Token is invalid, inactive, or missing **Zone → Cache Purge → Purge** |
+| `Cloudflare API zone lookup failed` / `could not find a Cloudflare zone ID` | `CF_ZONE` is wrong, token lacks zone read permission, or the zone isn't in your account — set `CF_ZONE_ID` instead |
+| `could not reach the Cloudflare API` | Network/DNS problem or `curl` failed to connect |
 
 ## Security
 
-- `.deploy.env` contains secrets — **never commit it**. Add `.deploy.env` to your `.gitignore`.
-- If a token is ever exposed (e.g. pasted into a chat), regenerate it in the Cloudflare dashboard.
-- The script only ever *purges* cache — it cannot modify your site or DNS.
+- `.deploy.env` contains secrets — it is gitignored; **never commit it**. Keep `.deploy.env` in your `.gitignore` if you copy the script elsewhere.
+- The script never prints `CF_API_TOKEN` in normal output, errors, or `--dry-run`.
+- The token only needs **Zone → Cache Purge → Purge**; the script cannot modify your site, DNS, or other Cloudflare settings.
+- If a token is ever exposed (for example, pasted into a chat or log), revoke and regenerate it in the Cloudflare dashboard.
+
+## Contributing
+
+PRs and issues are welcome — see [CONTRIBUTING.md](./CONTRIBUTING.md) for local checks and guidelines. Release notes live in [CHANGELOG.md](./CHANGELOG.md).
 
 ## License
 
-[MIT](LICENSE)
+[MIT](./LICENSE)
